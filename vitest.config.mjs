@@ -7,6 +7,7 @@ export default defineConfig({
     resolve: {
         alias: {
             '@main': resolve('src/main'),
+            '@shared': resolve('src/shared'),
             '@renderer': resolve('src/renderer/src'),
             '@stores': resolve('src/renderer/src/stores'),
             '@components': resolve('src/renderer/src/components'),
@@ -22,7 +23,7 @@ export default defineConfig({
             provider: 'v8',
             reporter: ['text', 'html', 'lcov', 'json-summary', 'json'],
             reportOnFailure: true,
-            include: ['src/main/**/*.js', 'src/renderer/src/stores/**/*.js', 'src/renderer/src/utils/**/*.js'],
+            include: ['src/main/**/*.js', 'src/shared/**/*.js', 'src/renderer/src/stores/**/*.js', 'src/renderer/src/utils/**/*.js'],
             exclude: ['src/main/index.js'],
         },
     }

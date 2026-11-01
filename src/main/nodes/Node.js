@@ -36,7 +36,8 @@ import {
     buildChainContextScript, parseChainContext, buildDutiesScript, parseDuties,
     dutiesByIndex, dutiesMeta,
 } from "@main/nodes/validatorDuties";
-import { validateInterchange, minimalInterchange, mergeInterchanges, KNOWN_GENESIS_ROOTS } from "@main/nodes/slashingProtection";
+import { validateInterchange, mergeInterchanges, KNOWN_GENESIS_ROOTS } from "@main/nodes/slashingProtection";
+import { reduceInterchange, filterInterchange, mergeReduced } from "@shared/slashingReader";
 import { DELETE_CHUNK, chunked, importChunks, isPrysmWalletMissing, prysmWalletCommands } from "@main/nodes/importChecks";
 import { buildDepositQueueScript, parseDepositQueue, depositQueuedState } from "@main/nodes/depositQueue";
 import { checkEpochs, buildOnchainCheckScript, parseOnchainCheck, onchainVerdicts, summarizeVerdicts } from "@main/nodes/onchainCheck";
@@ -62,6 +63,8 @@ import log from 'electron-log';
 // Prysm comes back from a restart after a wallet is created; poll its keymanager this long.
 const PRYSM_READY_TIMEOUT_MS = 90_000
 const PRYSM_READY_POLL_MS = 5_000
+// Where removal records are kept on the node: upstream stereum's folder, so both tools find them.
+const SLASHING_PROTECTION_DIR = '/etc/stereum/slashing-protection'
 
 // Interval for re-reading a running playbook's log to stream live sub-tasks (task context only).
 const PLAYBOOK_POLL_MS = 2000;
@@ -774,6 +777,8 @@ export class Node {
         // chunk marks only that chunk's keys as errors - `error` already means "may still be signing".
         const results = []
         const blobs = []
+        const reduced = []
+        let reducible = true
         for (const [n, chunk] of chunked(pubkeys, DELETE_CHUNK).entries()) {
             const r = await this._keymanagerRequest(serviceId, c.config, {
                 method: 'DELETE', path: KEYSTORES_PATH, body: { pubkeys: chunk }, token: token.token, timeoutMs: 120_000,
@@ -787,18 +792,41 @@ export class Node {
                 continue
             }
             results.push(...parsed.results)
-            if (parsed.slashingProtection) blobs.push(parsed.slashingProtection)
+            if (parsed.slashingProtection) {
+                // Reduced to minimal form right away: a full history is ~10 MB per key after a year,
+                // so holding every chunk's answer would not fit. Numbers are allowed here - the delete
+                // already happened, and its record is kept whatever shape the client gave it.
+                if (reducible) {
+                    try { reduced.push(reduceInterchange(parsed.slashingProtection, { allowNumbers: true })) } catch { reducible = false }
+                }
+                blobs.push(parsed.slashingProtection)
+            }
         }
 
-        // One chunk's record is returned exactly as the client produced it; several are joined.
-        const merged = mergeInterchanges(blobs)
-        if (merged.error) return { ok: false, error: merged.error, results }
-        const slashingProtection = merged.interchange
+        let slashingProtection = null
+        let protectionStats = null
+        if (blobs.length && reducible) {
+            try {
+                const merged = mergeReduced(reduced)
+                slashingProtection = JSON.stringify(merged.interchange)
+                protectionStats = merged.stats
+            } catch (err) { return { ok: false, error: err.message, results } }
+        } else if (blobs.length) {
+            // A record the reader cannot read is still the only one: join the raw answers instead.
+            const merged = mergeInterchanges(blobs)
+            if (merged.error) return { ok: false, error: merged.error, results }
+            slashingProtection = merged.interchange
+        }
+        const onNode = slashingProtection ? await this._keepProtectionOnNode(serviceId, slashingProtection) : {}
 
         return {
             ok: true,
             results,
             slashingProtection,
+            protectionStats,
+            // A copy on the node, so closing the save dialog never loses the record.
+            savedOnNode: onNode.path ?? null,
+            ...(onNode.error ? { savedOnNodeError: onNode.error } : {}),
             // Surfaced so the UI can warn rather than imply the file is a full backup: keys the
             // client never had contribute no history, and a key it could not stop is a hard stop.
             failed: deleteErrors(results).map((x) => x.pubkey),
@@ -976,6 +1004,28 @@ export class Node {
     _sleep(ms) { return new Promise((resolve) => setTimeout(resolve, ms)) }
 
     /**
+     * Keep a removal's slashing-protection record on the node too, in upstream stereum's folder, so
+     * a dismissed save dialog never loses it and the launcher finds it in the same place. Written
+     * over stdin to a .tmp file and moved into place, so a failed write never leaves half a file.
+     * Best effort: a failure is reported, never fatal - the user still gets the file to save.
+     * @returns {Promise<{ path?: string, error?: string }>}
+     */
+    async _keepProtectionOnNode(serviceId, content) {
+        if (!isServiceId(serviceId)) return { error: 'invalid service id' }
+        const path = `${SLASHING_PROTECTION_DIR}/${serviceId}-${Date.now()}.json`
+        try {
+            const res = await this.sshService.exec(
+                `sh -c 'mkdir -p ${SLASHING_PROTECTION_DIR} && cat > ${path}.tmp && mv -f ${path}.tmp ${path}'`,
+                true, { input: content, timeoutMs: 60_000 },
+            )
+            if (res.rc !== 0 && res.rc !== null) return { error: String(res.stderr || `rc ${res.rc}`).trim() }
+            return { path }
+        } catch (err) {
+            return { error: err?.message || String(err) }
+        }
+    }
+
+    /**
      * Import keystores into a validator client.
      *
      * The slashing-protection payload is validated in the renderer before it gets here, but it is
@@ -1038,12 +1088,15 @@ export class Node {
         // its own keys' protection in EIP-3076 minimal form, since a full multi-year history would
         // not fit. Reduced up front, so an unreadable value fails before any key is sent.
         const chunks = importChunks(keystores.map((k, i) => String(k).length + String(passwords[i] ?? '').length + (slashingProtection ? 300 : 0)))
-        let protections
-        try {
-            protections = chunks.map(([start, end]) => (slashingProtection ? minimalInterchange(slashingProtection, pubkeys.slice(start, end)) : null))
-        } catch (err) {
-            return { ok: false, error: `The slashing protection file has an unreadable value: ${err?.message ?? err}` }
+        // Reduced ONCE (the renderer normally sends it reduced already, then this is cheap), then
+        // filtered per chunk.
+        let minimal = null
+        if (slashingProtection) {
+            try { minimal = reduceInterchange(slashingProtection).interchange } catch (err) {
+                return { ok: false, error: `The slashing protection file could not be read: ${err?.message ?? err}` }
+            }
         }
+        const protections = chunks.map(([start, end]) => (minimal ? JSON.stringify(filterInterchange(minimal, pubkeys.slice(start, end))) : null))
 
         const results = []
         for (const [n, [start, end]] of chunks.entries()) {

@@ -1471,7 +1471,8 @@ describe('Node', () => {
             const r = await node.deleteValidatorKeys('svc', [PK_A])
             expect(r.ok).toBe(true)
             expect(r.results[0]).toMatchObject({ pubkey: PK_A, status: 'deleted' })
-            expect(r.slashingProtection).toBe(PROTECTION)
+            // Reduced to EIP-3076 minimal form, same keys.
+            expect(JSON.parse(r.slashingProtection).data.map((d) => d.pubkey)).toEqual([PK_A])
             expect(r.complete).toBe(true)
         })
 
@@ -1519,8 +1520,8 @@ describe('Node', () => {
                 return ok(JSON.stringify({ data: [{ status: 'deleted' }], slashing_protection: PROTECTION }) + '\n200')
             })
             await node.deleteValidatorKeys('svc', [PK_A])
-            const sidecar = calls[calls.length - 1]
-            expect(sidecar.input).toContain('request = "DELETE"')
+            const sidecar = calls.find((c) => c.input?.includes('request = "DELETE"'))
+            expect(sidecar).toBeTruthy()
             expect(sidecar.input).toContain(PK_A)
         })
 
@@ -1579,11 +1580,40 @@ describe('Node', () => {
             expect(r.complete).toBe(true)
         })
 
-        it('returns a single chunk record exactly as the client produced it', async () => {
+        it('reduces the record to minimal form and keeps a copy on the node', async () => {
             const keys = [key(1)]
             wire({ answer: deleted })
             const r = await node.deleteValidatorKeys('svc', keys)
-            expect(r.slashingProtection).toBe(protection(keys))
+            const record = JSON.parse(r.slashingProtection)
+            expect(record.data[0].signed_blocks).toEqual([{ slot: '9' }])
+            expect(r.protectionStats).toMatchObject({ validators: 1, blocks: 2, maxSlot: '9' })
+            const copy = node.sshService.exec.mock.calls.find(([cmd]) => cmd.includes('/etc/stereum/slashing-protection'))
+            expect(copy[0]).toMatch(/cat > \/etc\/stereum\/slashing-protection\/svc-\d+\.json\.tmp && mv -f/)
+            expect(copy[2].input).toBe(r.slashingProtection)
+            expect(r.savedOnNode).toMatch(/^\/etc\/stereum\/slashing-protection\/svc-\d+\.json$/)
+        })
+
+        it('keeps a record with JSON numbers, and the raw answer when it cannot be read', async () => {
+            const keys = [key(1)]
+            const numeric = JSON.stringify({ metadata: { interchange_format_version: '5', genesis_validators_root: ROOT }, data: [{ pubkey: keys[0], signed_blocks: [{ slot: 7 }], signed_attestations: [] }] })
+            wire({ answer: () => JSON.stringify({ data: [{ status: 'deleted' }], slashing_protection: numeric }) + '\n200' })
+            expect(JSON.parse((await node.deleteValidatorKeys('svc', keys)).slashingProtection).data[0].signed_blocks).toEqual([{ slot: '7' }])
+
+            const odd = JSON.stringify({ metadata: { interchange_format_version: '5' }, data: [{ pubkey: keys[0], signed_blocks: [{ slot: 'x' }] }] })
+            wire({ answer: () => JSON.stringify({ data: [{ status: 'deleted' }], slashing_protection: odd }) + '\n200' })
+            expect((await node.deleteValidatorKeys('svc', keys)).slashingProtection).toBe(odd)
+        })
+
+        it('still returns the record when the copy on the node fails', async () => {
+            const keys = [key(1)]
+            wire({ answer: deleted })
+            const exec = node.sshService.exec
+            node.sshService.exec = vi.fn(async (cmd, sudo, opts) => (cmd.includes('slashing-protection/') ? { rc: 1, stdout: '', stderr: 'read-only' } : exec(cmd, sudo, opts)))
+            const r = await node.deleteValidatorKeys('svc', keys)
+            expect(r.ok).toBe(true)
+            expect(r.slashingProtection).toBeTruthy()
+            expect(r.savedOnNode).toBeNull()
+            expect(r.savedOnNodeError).toBe('read-only')
         })
 
         it('marks a later failed chunk as errors instead of dropping it', async () => {

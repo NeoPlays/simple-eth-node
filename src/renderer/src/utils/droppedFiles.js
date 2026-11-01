@@ -47,3 +47,13 @@ export async function readDroppedJson(dataTransfer) {
     const read = await Promise.all(json.map(async (f) => ({ name: f.name, content: await f.text() })))
     return { files: read, ignored: files.length - json.length }
 }
+
+/**
+ * The File objects of a drop, folders walked, without reading them - for a slashing protection
+ * file, which is streamed (it can be gigabytes) rather than read into one string.
+ */
+export async function droppedFiles(dataTransfer) {
+    const items = Array.from(dataTransfer?.items || [])
+    const entries = items.map((i) => (i.kind === 'file' && i.webkitGetAsEntry ? i.webkitGetAsEntry() : null))
+    return entries.some(Boolean) ? filesFromEntries(entries) : Array.from(dataTransfer?.files || [])
+}

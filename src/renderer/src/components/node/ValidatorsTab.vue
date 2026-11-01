@@ -238,7 +238,7 @@
                 :network="network"
                 @close="closeImportModal"
                 @pick-keystores="({ done }) => pickJsonFiles(true, 'Select validator keystores', done)"
-                @pick-protection="({ done }) => pickJsonFiles(false, 'Select slashing protection file', done)"
+                @pick-protection="({ done }) => pickProtectionFile(done)"
                 @validate="validateProtection"
                 @check-onchain="checkOnchain"
                 @apply="applyImport"
@@ -804,6 +804,12 @@ async function saveProtection({ content, done }) {
 
 function openExitModal(targets) {
     if (targets.length) exitModal.value = { rows: targets }
+}
+
+// Read in main as a stream and reduced there: only the minimal form crosses IPC.
+async function pickProtectionFile(done) {
+    try { done(await window.api.invoke('pick-slashing-protection')) }
+    catch (e) { done({ ok: false, error: e?.message || 'Could not read the file' }) }
 }
 
 async function pickJsonFiles(multi, title, done) {

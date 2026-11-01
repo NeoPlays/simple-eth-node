@@ -193,48 +193,10 @@ export const KNOWN_GENESIS_ROOTS = {
 }
 
 /**
- * The interchange reduced to EIP-3076's minimal form for the given keys: per key only the highest
- * signed block slot and the highest attestation source and target epoch, which every client takes
- * as lower bounds. A full export holds every signed message (megabytes per key after months) and
- * would not fit one import request; the minimal form is ~200 bytes per key.
- *
- * Values go through BigInt from their STRING form, never Number, so no uint64 loses precision.
- * Callers must have run validateInterchange first (which refuses numeric values).
- * @param {string} text - the interchange JSON
- * @param {string[]|null} pubkeys - keys to keep, null for all
- * @returns {string} the minimal interchange as JSON text
- */
-export function minimalInterchange(text, pubkeys = null) {
-    const json = JSON.parse(text)
-    const wanted = pubkeys ? new Set(pubkeys.map(normalizeKey)) : null
-    const byKey = new Map()
-    const higher = (a, b) => (a === null || b > a ? b : a)
-    for (const entry of asArray(json?.data)) {
-        const key = normalizeKey(entry?.pubkey)
-        if (wanted && !wanted.has(key)) continue
-        if (!byKey.has(key)) byKey.set(key, { pubkey: entry.pubkey, slot: null, source: null, target: null })
-        const acc = byKey.get(key)
-        for (const b of asArray(entry?.signed_blocks)) acc.slot = higher(acc.slot, BigInt(String(b.slot)))
-        for (const a of asArray(entry?.signed_attestations)) {
-            acc.source = higher(acc.source, BigInt(String(a.source_epoch)))
-            acc.target = higher(acc.target, BigInt(String(a.target_epoch)))
-        }
-    }
-    const data = [...byKey.values()].map((acc) => ({
-        pubkey: acc.pubkey,
-        signed_blocks: acc.slot !== null ? [{ slot: String(acc.slot) }] : [],
-        signed_attestations: acc.target !== null
-            ? [{ source_epoch: String(acc.source), target_epoch: String(acc.target) }]
-            : [],
-    }))
-    return JSON.stringify({ metadata: json.metadata, data })
-}
-
-/**
- * Join the interchange blobs of several delete requests into one file. A single blob is returned
- * exactly as the client produced it. Several are joined by concatenating data[] (full history
- * kept: it is saved to a local file, not sent anywhere), which requires them to be from the
- * same chain.
+ * FALLBACK join of the interchange blobs of several delete requests, used only when a blob cannot
+ * be reduced to minimal form (shared/slashingReader.js), so a record of a removal that already
+ * happened is never lost over its shape. A single blob is returned exactly as the client produced
+ * it; several are joined by concatenating data[], which requires them to be from the same chain.
  * @param {string[]} blobs
  * @returns {{ interchange: string|null }|{ error: string }}
  */

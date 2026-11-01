@@ -5,6 +5,7 @@ import storage from "@main/store/StoreService"
 import nodeManager from "@main/nodes/NodeManager"
 import taskManager from "@main/tasks/TaskManager"
 import { Node } from "@main/nodes/Node";
+import { readSlashingProtectionFile } from "@main/nodes/slashingFile";
 import log from 'electron-log'
 import { randomUUID } from 'crypto'
 
@@ -432,6 +433,25 @@ export function initializeIpcHandlers() {
     // Deliberately a separate channel the renderer awaits: the removal flow must not report
     // success until this has written, because the record cannot be reconstructed from anywhere
     // else. (Repeating the delete does re-return it, which is the recovery path.)
+    // Picks an EIP-3076 file and reads it as a stream, reduced to minimal form: a multi-GB history is
+    // never held, and only the reduced form crosses IPC.
+    ipcMain.handle('pick-slashing-protection', async () => {
+        try {
+            const win = BrowserWindow.getFocusedWindow()
+            const opts = {
+                title: 'Select slashing protection file',
+                properties: ['openFile'],
+                filters: [{ name: 'EIP-3076 interchange', extensions: ['json'] }],
+            }
+            const result = win ? await dialog.showOpenDialog(win, opts) : await dialog.showOpenDialog(opts)
+            if (result.canceled || !result.filePaths?.length) return { ok: false, canceled: true }
+            return { ok: true, file: await readSlashingProtectionFile(result.filePaths[0]) }
+        } catch (error) {
+            log.error('pick-slashing-protection error:', error)
+            return { ok: false, error: error.message || 'Could not read the file' }
+        }
+    });
+
     ipcMain.handle('save-slashing-protection', async (_, content, suggestedName) => {
         try {
             if (typeof content !== 'string' || !content) throw new Error('Nothing to save')

@@ -193,11 +193,15 @@
                             @drop.prevent="onDropProtection"
                         >
                             <div class="dz-text">
-                                <span v-if="protectionFile" class="dz-title mono">{{ protectionFile.name }}</span>
+                                <span v-if="protectionReading" class="dz-title">Reading {{ protectionReading.name }}… {{ Math.round(protectionReading.fraction * 100) }}%</span>
+                                <template v-else-if="protectionFile">
+                                    <span class="dz-title mono">{{ protectionFile.name }}</span>
+                                    <span v-if="protectionSummary" class="dz-sub">{{ protectionSummary }}</span>
+                                </template>
                                 <span v-else class="dz-title">Drop the slashing protection file here</span>
                             </div>
-                            <button v-if="protectionFile" class="link-btn" :disabled="validating" @click="clearProtection">Remove</button>
-                            <button class="btn-ghost dz-btn" :disabled="picking || validating" @click="pickProtection">
+                            <button v-if="protectionFile" class="link-btn" :disabled="validating || Boolean(protectionReading)" @click="clearProtection">Remove</button>
+                            <button class="btn-ghost dz-btn" :disabled="picking || validating || Boolean(protectionReading)" @click="pickProtection">
                                 {{ protectionFile ? 'Replace' : 'Choose file' }}
                             </button>
                         </div>
@@ -285,7 +289,8 @@
 
 <script setup>
 import { computed, nextTick, onUnmounted, ref, watch } from 'vue'
-import { readDroppedJson } from '@renderer/utils/droppedFiles'
+import { readDroppedJson, droppedFiles } from '@renderer/utils/droppedFiles'
+import { reduceBlob } from '@shared/slashingReader'
 
 defineProps({
     clientName: { type: String, default: '' },
@@ -477,18 +482,43 @@ async function onDropKeystores(e) {
         reading.value = false
     }
 }
+// The protection file is streamed and reduced to EIP-3076 minimal form here, never read whole: a
+// full history can be gigabytes. Only the reduced form (~200 bytes per key) goes to the main process.
+const protectionReading = ref(null)   // { name, fraction } while a dropped file is read
 async function onDropProtection(e) {
     protectionDrag.value = 0
-    if (validating.value) return
+    if (validating.value || protectionReading.value) return
     fileError.value = ''
-    const { files: dropped } = await readDroppedJson(e.dataTransfer)
+    const dropped = (await droppedFiles(e.dataTransfer)).filter((f) => /\.json$/i.test(f.name))
     if (dropped.length !== 1) {
         fileError.value = dropped.length ? 'Drop a single slashing protection file' : 'Drop a .json slashing protection file'
         return
     }
-    protectionFile.value = dropped[0]
+    const file = dropped[0]
+    protectionReading.value = { name: file.name, fraction: 0 }
+    try {
+        const { interchange, stats } = await reduceBlob(file, { onProgress: (fraction) => { protectionReading.value = { name: file.name, fraction } } })
+        protectionFile.value = { name: file.name, content: JSON.stringify(interchange), stats, bytes: file.size }
+    } catch (err) {
+        fileError.value = `${file.name}: ${err?.message || 'could not be read'}`
+        return
+    } finally {
+        protectionReading.value = null
+    }
     await validateProtection()
 }
+
+const formatBytes = (n) => (n >= 1 << 20 ? `${(n / (1 << 20)).toFixed(1)} MB` : `${Math.max(1, Math.round(n / 1024))} KB`)
+// What the file held, so it is clear what history the client receives (as lower bounds).
+const protectionSummary = computed(() => {
+    const s = protectionFile.value?.stats
+    if (!s) return ''
+    const parts = [`${s.validators} ${s.validators === 1 ? 'key' : 'keys'}`]
+    if (s.maxTarget != null) parts.push(`attested up to epoch ${s.maxTarget}`)
+    if (s.maxSlot != null) parts.push(`proposed up to slot ${s.maxSlot}`)
+    if (protectionFile.value.bytes) parts.push(`${formatBytes(protectionFile.value.bytes)} reduced to the latest values`)
+    return parts.join(', ')
+})
 
 function addKeystoreFiles(list) {
     const errors = []
@@ -752,6 +782,7 @@ watch(stage, (value) => {
 .dropzone.over .dz-icon { color: var(--color-accent); }
 .dz-text { flex: 1 1 auto; display: flex; flex-direction: column; gap: var(--space-1); min-width: 0; }
 .dz-title { font-size: var(--font-size-body); color: var(--ev-c-text-1); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.dz-sub { display: block; font-size: var(--font-size-meta); color: var(--ev-c-text-3); margin-top: 2px; }
 .dz-sub { font-size: var(--font-size-meta); color: var(--ev-c-text-3); }
 .dropzone.compact .dz-sub, .dropzone.compact .dz-icon { display: none; }
 .dz-btn { flex-shrink: 0; }

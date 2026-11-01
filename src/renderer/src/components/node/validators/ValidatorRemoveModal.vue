@@ -112,6 +112,12 @@
                     <p v-else class="callout warning">The client returned no slashing protection data, so there is nothing to save.</p>
 
                     <p v-if="saveError" class="check-note warn">{{ saveError }}</p>
+                    <p v-if="savedOnNode" class="check-note">
+                        A copy is also kept on the node at <span class="mono">{{ savedOnNode }}</span>.
+                    </p>
+                    <p v-else-if="protection && savedOnNodeError" class="check-note warn">
+                        The copy on the node could not be written ({{ savedOnNodeError }}), so save this file.
+                    </p>
                     <p v-if="protection && !savedPath" class="check-note">
                         Closing without saving is recoverable: the client keeps this history, and removing the same keys again
                         returns the same file.
@@ -150,6 +156,8 @@ const savedPath = ref('')
 const results = ref([])
 const protection = ref('')
 const complete = ref(true)
+const savedOnNode = ref('')
+const savedOnNodeError = ref('')
 
 const title = computed(() => (stage.value === 'done' ? 'Keys removed' : 'Remove validator keys'))
 const removedCount = computed(() => results.value.filter((r) => r.status === 'deleted' || r.status === 'not_active').length)
@@ -182,6 +190,8 @@ async function remove() {
     results.value = res.results || []
     protection.value = res.slashingProtection || ''
     complete.value = res.complete !== false
+    savedOnNode.value = res.savedOnNode || ''
+    savedOnNodeError.value = res.savedOnNodeError || ''
     stage.value = 'done'
     // Open the save dialog straight away: the file is the reason this step exists.
     if (protection.value) save()

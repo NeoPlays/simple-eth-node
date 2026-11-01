@@ -6,7 +6,8 @@ export default defineConfig({
     main: {
         resolve: {
             alias: {
-                '@main': resolve('src/main')
+                '@main': resolve('src/main'),
+                '@shared': resolve('src/shared')
             }
         },
         plugins: [externalizeDepsPlugin()]
@@ -18,6 +19,7 @@ export default defineConfig({
         resolve: {
             alias: {
                 '@renderer': resolve('src/renderer/src'),
+                '@shared': resolve('src/shared'),
                 '@stores': resolve('src/renderer/src/stores'),
                 '@components': resolve('src/renderer/src/components'),
                 '@views': resolve('src/renderer/src/views'),

@@ -158,6 +158,7 @@ describe('ipcHandlers', () => {
             'list-validators',
             'pick-json-files',
             'pick-private-key-file',
+            'pick-slashing-protection',
             'ping',
             'reconnect-node',
             'run-node-task',
